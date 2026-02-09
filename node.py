@@ -232,19 +232,24 @@ class Node:
                 if self.log[ae.prev_log_index].term != ae.prev_log_term:
                     return AppendEntriesResponse(self.current_term, False, -1)
 
-            index = ae.prev_log_index + 1
-            i = 0
-            while i < len(ae.entries):
-                if index < len(self.log):
-                    if self.log[index].term != ae.entries[i].term:
-                        self.log = self.log[:index]
-                        break
-                i += 1
-                index += 1
 
-            while i < len(ae.entries):
-                self.log.append(ae.entries[i])
-                i += 1
+            conflict_index = -1
+            for i, entry in enumerate(ae.entries):
+                log_index = ae.prev_log_index + 1 + i
+                if log_index < len(self.log):
+                    if self.log[log_index].term != entry.term:
+                        conflict_index = i
+                        break
+                else:
+                    conflict_index = i
+                    break
+
+            if conflict_index != -1:
+                truncate_index = ae.prev_log_index + 1 + conflict_index
+                self.log = self.log[:truncate_index]
+
+                for i in range(conflict_index, len(ae.entries)):
+                    self.log.append(ae.entries[i])
 
             if ae.leader_commit > self.commit_index:
                 self.commit_index = min(ae.leader_commit, len(self.log) - 1)
