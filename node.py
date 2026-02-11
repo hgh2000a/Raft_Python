@@ -1,3 +1,5 @@
+import json
+import os
 import threading
 from state import Role
 from log import LogEntry
@@ -12,6 +14,88 @@ from rpc import (
 
 
 class Node:
+    """پیاده‌سازی گره (Node) در الگوریتم اجماع Raft.
+
+    این کلاس یک گره کامل در خوشه Raft را پیاده‌سازی می‌کند که شامل:
+    - انتخاب رهبر (Leader Election)
+    - تکثیر لاگ (Log Replication)
+    - مدیریت حالت‌های پایدار و ناپایدار
+    - تایمرها و همزمانی
+
+    Attributes
+    ----------
+    node_id : int
+        شناسه یکتای این گره در خوشه.
+    peer_ids : list[int]
+        لیست شناسه‌های سایر گره‌های خوشه.
+    cluster : dict
+        دیکشنری نگاشت شناسه گره به شیء گره (برای شبیه‌سازی شبکه).
+    current_term : int
+        آخرین شماره دوره (term) مشاهده‌شده توسط گره.
+    voted_for : Optional[int]
+        شناسه گره‌ای که در دوره جاری به آن رأی داده شده است.
+    log : list[LogEntry]
+        لیست ورودی‌های لاگ (log entries).
+    commit_index : int
+        اندیس آخرین ورودی لاگ که commit شده است.
+    last_applied : int
+        اندیس آخرین ورودی لاگ که روی state machine اجرا شده است.
+    role : Role
+        نقش فعلی گره (Follower, Candidate, یا Leader).
+    next_index : dict[int, int]
+        (فقط برای رهبر) برای هر فالوور، اندیس بعدی که باید ارسال شود.
+    match_index : dict[int, int]
+        (فقط برای رهبر) برای هر فالوور، آخرین اندیس تأییدشده.
+    election_timer : ElectionTimer
+        تایمر انتخابات برای timeout شدن و شروع انتخابات جدید.
+    heartbeat_timer : RepeatedTimer
+        تایمر تکراری برای ارسال heartbeat (فقط برای رهبر).
+    lock : threading.Lock
+        قفل برای همزمانی دسترسی به state گره.
+    votes_received : int
+        تعداد رأی‌های دریافتی در انتخابات جاری.
+
+    Methods
+    -------
+    start()
+        راه‌اندازی گره به عنوان فالوور.
+    stop()
+        توقف تمیز گره و تایمرهایش.
+    become_follower(term: int)
+        تبدیل گره به حالت فالوور.
+    become_candidate()
+        تبدیل گره به حالت کاندیدا و شروع انتخابات.
+    become_leader()
+        تبدیل گره به حالت رهبر.
+    submit_command(command: str) -> bool
+        ثبت دستور جدید از سمت کلاینت (فقط توسط رهبر).
+
+    Examples
+    --------
+    >>> # ایجاد یک خوشه ۳ گره‌ای
+    >>> cluster = {}
+    >>> nodes = []
+    >>>
+    >>> for i in range(3):
+    ...     node = Node(node_id=i, peer_ids=[j for j in range(3) if j != i], cluster=cluster)
+    ...     cluster[i] = node
+    ...     nodes.append(node)
+    >>>
+    >>> # شروع همه گره‌ها
+    >>> for node in nodes:
+    ...     node.start()
+    >>>
+    >>> # ارسال یک دستور به رهبر
+    >>> leader = next(node for node in nodes if node.role == Role.LEADER)
+    >>> leader.submit_command("SET x 42")
+
+    Notes
+    -----
+    - گره‌ها پس از راه‌اندازی به صورت خودکار شروع به کار می‌کنند.
+    - حالت‌های پایدار (current_term, voted_for, log) روی دیسک ذخیره می‌شوند.
+    - در صورت crash و restart، state از دیسک بازیابی می‌شود.
+    - پیام‌های RPC به صورت شبیه‌سازی شده با فراخوانی مستقیم متدها ارسال می‌شوند.
+    """
     def __init__(self, node_id: int, peer_ids: list[int], cluster: dict):
         self.node_id = node_id
         self.peer_ids = peer_ids
@@ -23,6 +107,7 @@ class Node:
         self.current_term = 0
         self.voted_for = None
         self.log: list[LogEntry] = []
+        self.load_state()
 
         # --------------------
         # Volatile state
@@ -59,6 +144,40 @@ class Node:
         # --------------------
         self.votes_received = 0
 
+        # ============================
+        # Persistence Methods
+        # ============================
+
+    def get_state_filename(self):
+        return f"node_{self.node_id}_state.json"
+
+    def save_state(self):
+        data = {
+            "current_term": self.current_term,
+            "voted_for": self.voted_for,
+            "log": [{"term": e.term, "command": e.command} for e in self.log]
+        }
+
+        with open(self.get_state_filename(), "w") as f:
+            json.dump(data, f, indent=4)
+
+    def load_state(self):
+        filename = self.get_state_filename()
+        if os.path.exists(filename):
+            with open(filename, "r") as f:
+                data = json.load(f)
+
+            self.current_term = data.get("current_term", 0)
+            self.voted_for = data.get("voted_for", None)
+
+            raw_log = data.get("log", [])
+            self.log = [LogEntry(e["term"], e["command"]) for e in raw_log]
+
+            print(
+                f"[Node {self.node_id}] State loaded from disk (Term: {self.current_term}, Log Size: {len(self.log)})")
+        else:
+            print(f"[Node {self.node_id}] No saved state found. Starting fresh.")
+
     # ======================================================
     # Lifecycle
     # ======================================================
@@ -79,6 +198,7 @@ class Node:
         self.role = Role.FOLLOWER
         self.current_term = term
         self.voted_for = None
+        self.save_state()
         self.votes_received = 0
         self.heartbeat_timer.stop()
         self.election_timer.reset()
@@ -88,6 +208,7 @@ class Node:
         self.role = Role.CANDIDATE
         self.current_term += 1
         self.voted_for = self.node_id
+        self.save_state()
         self.votes_received = 1
         print(f"[Node {self.node_id}] Became CANDIDATE (term={self.current_term})")
         self.election_timer.reset()
@@ -145,6 +266,7 @@ class Node:
             if self.voted_for in (None, rv.candidate_id):
                 if self.is_candidate_log_up_to_date(rv):
                     self.voted_for = rv.candidate_id
+                    self.save_state()
                     self.election_timer.reset()
                     return RequestVoteResponse(self.current_term, True)
 
@@ -251,6 +373,8 @@ class Node:
                 for i in range(conflict_index, len(ae.entries)):
                     self.log.append(ae.entries[i])
 
+                self.save_state()
+
             if ae.leader_commit > self.commit_index:
                 self.commit_index = min(ae.leader_commit, len(self.log) - 1)
                 self.apply_entries()
@@ -313,6 +437,7 @@ class Node:
     # ======================================================
 
     def submit_command(self, command: str):
+
         with self.lock:
             if self.role != Role.LEADER:
                 print(f"[Node {self.node_id}] Reject command (not leader)")
@@ -320,5 +445,6 @@ class Node:
 
             entry = LogEntry(self.current_term, command)
             self.log.append(entry)
+            self.save_state()
             print(f"[Node {self.node_id}] Appended: {entry}")
             return True
