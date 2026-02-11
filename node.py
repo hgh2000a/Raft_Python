@@ -313,7 +313,7 @@ class Node:
 
             next_idx = self.next_index[peer_id]
             prev_log_index = next_idx - 1
-            if prev_log_index >= 0 and prev_log_index < len(self.log):
+            if prev_log_index >= 0 :
                 prev_log_term = self.log[prev_log_index].term
             else:
                 prev_log_term = 0
