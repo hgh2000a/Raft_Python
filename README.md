@@ -30,7 +30,7 @@ The project is divided into several logical components:
 
 1. **Clone the repository:**
 ```bash
-git clone https://github.com/yourusername/raft-python.git
+git clone https://github.com/hgh2000a/raft-python.git
 cd raft-python
 
 ```
