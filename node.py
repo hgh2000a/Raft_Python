@@ -313,10 +313,10 @@ class Node:
 
             next_idx = self.next_index[peer_id]
             prev_log_index = next_idx - 1
-            prev_log_term = (
-                self.log[prev_log_index].term
-                if prev_log_index >= 0 else 0
-            )
+            if prev_log_index >= 0 and prev_log_index < len(self.log):
+                prev_log_term = self.log[prev_log_index].term
+            else:
+                prev_log_term = 0
             entries = self.log[next_idx:]
 
             ae = AppendEntries(
